@@ -34,7 +34,7 @@ from pathlib import Path
 
 import numpy as np
 
-PLUGIN_VERSION = '0.7.0'
+PLUGIN_VERSION = '0.9.0'
 PROCESS_KEY = 'flowcode_unmix'
 
 SINGLETS_GATE = 'FlowCode Singlets'
@@ -239,7 +239,8 @@ class FlowCodeState:
     thresholds: dict = field(default_factory=dict)
     y_channels: dict = field(default_factory=dict)
     # Sample debarcoding thresholds: their source (SAMPLE_THRESHOLD_MODES),
-    # the samples they are set on (None: every candidate), {tag:
+    # the samples they are set on (None: the default, see
+    # ``default_sample_threshold_keys``), {tag:
     # threshold_record} of the pooled samples, and the inputs they were set
     # with (``sample_threshold_inputs``).
     sample_threshold_mode: str = SAMPLE_THRESHOLDS_AUTO
@@ -260,6 +261,9 @@ class FlowCodeState:
     no_fret: bool = False
     no_fret_acknowledged: str | None = None
     plugin_version: str = PLUGIN_VERSION
+    # Identifier of the experiment the state belongs to. A state carrying
+    # another experiment's identifier was copied with a template.
+    experiment_id: str | None = None
     # Set by the plugin from the experiment's unmixing method, not saved:
     # 'token' (the method) and 'final' (the method and the export samples' spectra sets).
     unmixing_inputs: dict = field(default_factory=dict, repr=False)
@@ -463,6 +467,39 @@ class FlowCodeState:
     def clear_completed(self, section: int):
         self.completed.pop(str(section), None)
 
+    def adopt_experiment(self, experiment_id: str | None) -> bool:
+        """Tie the state to *experiment_id*. A state written by another
+        experiment (a new experiment made from a template) keeps the user's
+        choices and settings, but its run records and results describe the
+        other experiment's samples and are dropped (``clear_run_records``).
+        Returns True when they were dropped."""
+        if not experiment_id:
+            return False
+        copied = bool(self.experiment_id) and self.experiment_id != experiment_id
+        if copied:
+            self.clear_run_records()
+        self.experiment_id = experiment_id
+        return copied
+
+    def clear_run_records(self):
+        """Drop what describes the runs and samples of the experiment the
+        state was written in: the sections' run records, the backbone
+        characterisation, the last export, the unstained match scores, the
+        export selection, the inputs the sample thresholds were set with and
+        the Analysis page's saved counts. Choices and settings (backbone,
+        unstained sample, AF profiles, tags, combinations, gates, thresholds,
+        settings, Analysis settings) are kept."""
+        self.completed = {}
+        self.fingerprint = None
+        self.characterisation = None
+        self.backbone_summary = None
+        self.last_export = None
+        self.unstained_scores = {}
+        self.export_samples = None
+        self.sample_thresholds_inputs = None
+        if isinstance(self.analysis, dict) and self.analysis:
+            self.analysis['counts'] = None
+
     def run_status(self, section: int, fingerprint: str | None) -> tuple:
         """('done', ''), ('stale', reasons) or ('pending', '')."""
         recorded = self.completed.get(str(section))
@@ -542,6 +579,7 @@ def backbone_candidates(samples: dict) -> list:
 
 
 _BACKBONE_NAME = re.compile(r'backbone|fret', re.IGNORECASE)
+_SPLEEN_NAME = re.compile(r'spleen', re.IGNORECASE)
 
 
 def default_backbone_keys(samples: dict) -> list:
@@ -550,6 +588,15 @@ def default_backbone_keys(samples: dict) -> list:
     all_samples = samples.get('all_samples') or {}
     return [key for key in backbone_candidates(samples)
             if _BACKBONE_NAME.search(Path(key).name) or _BACKBONE_NAME.search(str(all_samples.get(key, '')))]
+
+
+def default_sample_threshold_keys(samples: dict, keys) -> list:
+    """*keys* with 'spleen' in the file or folder path or the sample name
+    (case-insensitive), in their order: the samples the sample thresholds
+    are set on until the user ticks others (none when no sample matches)."""
+    all_samples = samples.get('all_samples') or {}
+    return [key for key in keys
+            if _SPLEEN_NAME.search(str(key)) or _SPLEEN_NAME.search(str(all_samples.get(key, '')))]
 
 
 def _same_sample(source: str, key: str, experiment_dir) -> bool:

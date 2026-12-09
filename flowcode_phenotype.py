@@ -7,8 +7,9 @@ A phenotype is a list of marker signs (CD3+ CD4+ FoxP3+ CD8-). Instead of a
 drawn gate, each event gets a positivity probability per listed marker from
 the experiment's own negative envelope: the SD of the negative is the
 square root of the sample's AF library null variance (``c0 + c1 k + c2 k^2``
-in the AF abundance k) plus the spillover spread at the event's abundances,
-the same quantities the positivity-weighted AF assignment uses
+in the AF abundance k) plus the spillover spread at the event's abundances
+(the settled spread when the sample is unmixed with the noise model and one
+is current), the same quantities the positivity-weighted AF assignment uses
 (``autospectral_functions``). With z the abundance in units of that SD, the
 probability is a logistic soft threshold, ``sigmoid((z - POSITIVE_Z) /
 POSITIVE_WIDTH)``: one half at ``POSITIVE_Z`` SDs above the negative, 0.12
@@ -33,7 +34,8 @@ no probability; singlets and debris stay on the FlowCode gates. The product
 treats the markers as independent. The abundances scored are the FlowCode
 unmix's final values at the event's chosen AF row, while the envelope
 describes the negative at the library's mean AF row; under the penalised
-methods the negatives are narrower than the envelope says, so the threshold
+methods the negatives are narrower than the envelope's null variance says
+(the settled spread covers only the spillover part), so the threshold
 sits a little further from the negative than its nominal SDs. A marker whose
 positives lie within a few SDs of the negative gets graded probabilities,
 not a clean split.
@@ -52,7 +54,7 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-SCORE_VERSION = 'soft-threshold-1'
+SCORE_VERSION = 'soft-threshold-2'
 POSITIVE_Z = 3.0            # SDs above the negative where the probability is one half
 POSITIVE_WIDTH = 0.5        # SDs over which it goes from 0.27 to 0.73
 SOURCE_BUNDLED = 'bundled'
@@ -446,15 +448,23 @@ def negative_model(af, fluor_names, state=None, is_bead: bool = False) -> Negati
 
 def sample_negative_model(af, fluor_names, state=None, sample_key=None) -> NegativeModel | None:
     """``negative_model`` for one sample under the experiment's method: a
-    sample on a corrected spectra set takes that set's rebuilt envelope, and
-    a bead sample the beads' no-AF variance."""
+    sample on a corrected spectra set takes that set's rebuilt envelope, a
+    bead sample the beads' no-AF variance, and a sample with an AF envelope
+    unmixed with the noise model (M2pg) the settled spread, the spread M2pg
+    itself unmixes with (``spread_model.settle_spread``)."""
     is_bead = False
     if state is not None and sample_key is not None:
+        from honeychrome.controller_components import unmix_method as um
+
         is_bead = bool(state.is_bead(sample_key))
         set_id = state.set_for(sample_key)
         if set_id and af is not None:
-            from honeychrome.controller_components import unmix_method as um
             af = um._set_af(state, set_id, af)
+        envelope = None if af is None or not getattr(af, 'precomputed', None) else af.precomputed.get('envelope')
+        if (envelope is not None and getattr(state, 'settled_spread', None) is not None
+                and state.effective_method(af, sample_key) == um.M2PG):
+            af = replace(af, precomputed={**af.precomputed, 'envelope': {**envelope,
+                                                                         'spread': state.settled_spread}})
     return negative_model(af, fluor_names, state, is_bead)
 
 

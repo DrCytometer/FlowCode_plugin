@@ -433,7 +433,7 @@ class FseaViews:
     def _fill_pickers(self, sub: pd.DataFrame):
         tested = sub[np.isfinite(sub['score'].astype(float))]
         states = list(dict.fromkeys(sub['state']))
-        calls = tested[tested['significant']]
+        calls = tested[tested['significant'].astype(bool)]
         guides = list(dict.fromkeys(list(calls.sort_values('q')['guide']) + sorted(set(sub['guide']))))
         if self.state not in states:
             counts = calls.groupby('state').size()

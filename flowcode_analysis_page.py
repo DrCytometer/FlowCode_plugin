@@ -2961,10 +2961,13 @@ class AnalysisPage(QWidget):
             self.cb_ref_pop.setCurrentIndex(max(self.cb_ref_pop.findData(s['reference_population']), 0))
             self.cb_mode.setCurrentIndex(max(self.cb_mode.findData(s['contrast_mode']), 0))
             self.cb_reference.clear()
-            for g in s.get('group_names') or []:
+            names = list(s.get('group_names') or [])
+            for g in names:
                 self.cb_reference.addItem(g, g)
-            if s.get('reference') not in (s.get('group_names') or []):
-                s['reference'] = (s.get('group_names') or [''])[0]
+            if s.get('reference') not in names:
+                # A spleen group is the usual baseline the other tissues are compared with.
+                spleen = [g for g in names if 'spleen' in str(g).lower()]
+                s['reference'] = (spleen or names or [''])[0]
             self.cb_reference.setCurrentIndex(max(self.cb_reference.findData(s['reference']), 0))
             self._update_design_controls()
             covs = list(s.get('covariates') or {})

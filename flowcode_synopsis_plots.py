@@ -282,7 +282,7 @@ def dossier_figure(synopsis: dict, guide: str, is_dark: bool = False, run_label:
     markers = synopsis['markers']
     markers = markers[markers['guide'] == guide]
     state_names = list(dict.fromkeys(states['state']))
-    hit = markers[markers['significant']]
+    hit = markers[markers['significant'].astype(bool)]
     channels = list(hit.reindex(hit['delta'].abs().sort_values(ascending=False).index)['channel'].drop_duplicates())
     channels = channels[:MAX_MARKER_ROWS]
     marker_names = synopsis.get('marker_labels') or {}

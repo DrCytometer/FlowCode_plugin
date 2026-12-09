@@ -291,8 +291,9 @@ def _markers(stats: dict | None, level, population: str) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 
 def _direction(table: pd.DataFrame) -> pd.Series:
-    """Signed call per (guide, group): +1, −1 or 0."""
-    sign = np.sign(table['logFC'].to_numpy(float)) * table['significant'].to_numpy(bool)
+    """Signed call per (guide, group): +1, −1 or 0; 0 where the guide was not tested."""
+    fc = table['logFC'].to_numpy(float)
+    sign = np.where(np.isfinite(fc) & table['significant'].to_numpy(bool), np.sign(fc), 0.0)
     return pd.Series(sign, index=pd.MultiIndex.from_arrays([table['guide'], table['group']])).astype(int)
 
 

@@ -192,7 +192,9 @@ _HELP = {
         'Analysis page). A backbone control often stains differently from the samples (more non-specific '
         'binding, dimmer barcodes), so a threshold that separates the backbone\'s positive and negative '
         'cells can cut through the samples\' positives or negatives. Tick the samples to set them on '
-        '(<i>Select group</i> ticks one folder). When the gates are confirmed, and again whenever the ticked '
+        '(<i>Select group</i> ticks one folder); samples with "spleen" in the file, folder or sample name are '
+        'ticked at first, and with none, tick them yourself. When this tab is opened after the gates are '
+        'confirmed, and again whenever the ticked '
         'samples change, events inside the FlowCode gates (up to the number in Advanced settings per sample) '
         'are unmixed in the debarcoding space with each sample\'s own AF library and pooled, and the same '
         'automatic rule as the backbone\'s sets a starting threshold per tag. The plot shows exactly the '
@@ -2885,7 +2887,8 @@ class SampleThresholdsSection(QWidget):
         box = QVBoxLayout(grp)
         row = QHBoxLayout()
         all_btn = QPushButton('Select all')
-        all_btn.clicked.connect(lambda: self.plugin.set_sample_threshold_selection(None))
+        all_btn.clicked.connect(lambda: self.plugin.set_sample_threshold_selection(
+            [k for k, _n, ok in self.plugin.sample_threshold_candidates() if ok]))
         none_btn = QPushButton('Select none')
         none_btn.clicked.connect(lambda: self.plugin.set_sample_threshold_selection([]))
         self.sample_count = QLabel('')
@@ -3014,8 +3017,8 @@ class SampleThresholdsSection(QWidget):
                                  'samples. Dragging a line or editing a value switches to setting them on the '
                                  'samples.')
         elif not current:
-            self.message.setText('The sample thresholds are set when the sample events are loaded (Load events '
-                                 'and Confirm gates): the export and the Analysis page wait for them.')
+            self.message.setText('The sample thresholds are set on the ticked samples while this tab is open, '
+                                 'once the gates are confirmed: the export and the Analysis page wait for them.')
         elif state.sample_threshold_mode == fcs.SAMPLE_THRESHOLDS_AUTO:
             self.message.setText('The samples are debarcoded with the automatic thresholds of the pooled '
                                  'samples. Dragging a line or editing a value switches to setting them on the '
@@ -3073,8 +3076,9 @@ class GatesPage(_Page):
         row = QHBoxLayout()
         self.confirm_btn = QPushButton('Confirm gates')
         self.confirm_btn.setStyleSheet(_PRIMARY_BUTTON_STYLE)
-        self.confirm_btn.setToolTip('Unmix the gated backbone and the samples ticked on the Sample thresholds tab '
-                                    'in the debarcoding space and set starting thresholds for both.')
+        self.confirm_btn.setToolTip('Unmix the gated backbone in the debarcoding space and set its starting '
+                                    'thresholds. The samples ticked on the Sample thresholds tab are unmixed '
+                                    'when that tab is opened.')
         self.confirm_btn.clicked.connect(lambda: self.plugin.compute_debarcode_space(confirm=True))
         self.confirm_status = QLabel('')
         self.confirm_status.setWordWrap(True)
@@ -3099,6 +3103,11 @@ class GatesPage(_Page):
 
         self._build_advanced(self.add_section('Advanced settings'))
         self.restore_open_section()
+        self.section_tabs.currentChanged.connect(self._on_section_changed)
+
+    def _on_section_changed(self, index: int):
+        if index == self.SECTION_SAMPLE_THRESHOLDS:
+            self.plugin.schedule_sample_space(0)
 
     def _build_advanced(self, lay):
         row, self.restore_btn = _restore_defaults_row(
@@ -3225,7 +3234,8 @@ class GatesPage(_Page):
         elif data is None:
             self.load_status.setText('Load events reads the backbone and matched unstained to show the gates and '
                                      'thresholds; once the gates are confirmed, the samples ticked on the Sample '
-                                     'thresholds tab are read too.' if ready else 'Complete sections 1 and 2 first.')
+                                     'thresholds tab are read when that tab is opened.' if ready
+                                     else 'Complete sections 1 and 2 first.')
         else:
             names = ', '.join(_sample_name(plugin.controller, key) for key in data.backbone_keys)
             self.load_status.setText(
@@ -4255,6 +4265,9 @@ class PluginWidget(QWidget):
             return
         self._experiment_key = key
         self.state = fcs.FlowCodeState.from_json(_process(self.controller).get(fcs.PROCESS_KEY))
+        if self.state.adopt_experiment(getattr(self.controller.experiment, 'experiment_id', None)):
+            logger.info('FlowCode: state copied from another experiment; its run records and results were cleared')
+            self.save_state()
         self._reset_session()
         self._after_space = None
         self._saved_cache = None
@@ -4351,6 +4364,8 @@ class PluginWidget(QWidget):
         page = self.tabs.currentWidget()
         if page is self.pages[1]:
             self.start_matching()
+        elif page is self.pages[3]:
+            self.schedule_sample_space(0)
         elif page is self.pages[4]:
             self._drop_outdated_characterisation()
         elif page is self.pages[6] and page.gating_view.is_shown():
@@ -4395,7 +4410,7 @@ class PluginWidget(QWidget):
         if status == 'done':
             return 'done', 'Done'
         if status == 'stale':
-            if 'spectral model changed' in reason and n >= 3:
+            if 'spectral model changed' in reason and n in (3, 4):
                 return 'stale', ('The spectral model changed since the backbone was characterised. '
                                  'Re-run sections 3 and 4.')
             return 'stale', f'Needs re-run: {reason}'
@@ -5151,17 +5166,19 @@ class PluginWidget(QWidget):
         return self._af_eligible(keys)
 
     def sample_threshold_selection(self) -> list:
-        """Ticked samples with an AF library (all of them by default)."""
+        """Ticked samples with an AF library; until the user ticks samples,
+        those with 'spleen' in their name or folder (none when there are
+        none, and the user ticks them)."""
         eligible = [key for key, _name, ok in self.sample_threshold_candidates() if ok]
         chosen = self.state.sample_threshold_keys
         if chosen is None:
-            return eligible
+            return fcs.default_sample_threshold_keys(self.controller.experiment.samples, eligible)
         chosen = set(chosen)
         return [key for key in eligible if key in chosen]
 
     def set_sample_threshold_selection(self, keys):
-        """Tick *keys* (None: every sample); the plot follows at once and the
-        sample events are loaded again shortly after."""
+        """Tick *keys* (None: the default spleen samples); the plot follows
+        at once and the sample events are loaded again shortly after."""
         self.state.sample_threshold_keys = None if keys is None else list(keys)
         self.show_sample_thresholds()
         self.state_changed()
@@ -5174,11 +5191,19 @@ class PluginWidget(QWidget):
         ticket = self._sample_space_ticket
         QTimer.singleShot(delay_ms, lambda: ticket == self._sample_space_ticket and self.ensure_sample_space())
 
+    def sample_thresholds_tab_shown(self) -> bool:
+        """Whether section 3 is showing its Sample thresholds tab."""
+        page = self.pages[3]
+        return self.tabs.currentWidget() is page and \
+            page.section_tabs.currentIndex() == GatesPage.SECTION_SAMPLE_THRESHOLDS
+
     def ensure_sample_space(self):
-        """Load the ticked samples' gated events in the debarcoding space,
-        unless they are loaded, loading, or already failed with the same
-        inputs (Load events clears that)."""
-        if self.state is None or not self.debarcode_space_current() or self.task_running('sample_space'):
+        """Load the ticked samples' gated events in the debarcoding space
+        while the Sample thresholds tab is shown, unless they are loaded,
+        loading, or already failed with the same inputs (Load events clears
+        that)."""
+        if self.state is None or not self.sample_thresholds_tab_shown() or not self.debarcode_space_current() \
+                or self.task_running('sample_space'):
             return
         keys = self.sample_threshold_selection()
         if not keys:
@@ -5229,7 +5254,8 @@ class PluginWidget(QWidget):
             return None
         again = ' again: the samples, their AF libraries or the debarcoding space changed' \
             if state.sample_thresholds_inputs else ''
-        return f'Set the sample thresholds (section 3: Load events, then Confirm gates){again}.'
+        return f'Set the sample thresholds (section 3: Load events, Confirm gates, then open the Sample ' \
+               f'thresholds tab){again}.'
 
     def sample_debarcode_thresholds(self, fc) -> np.ndarray | None:
         """The samples' debarcoding thresholds in *fc*'s tag order, or None
@@ -5243,8 +5269,11 @@ class PluginWidget(QWidget):
         if not self.debarcode_space_current():
             if self.sample_thresholds_current():
                 return 'The sample thresholds are set. Load events to view or change them.'
-            return 'The ticked samples are read when the gates are confirmed (Load events, then Confirm gates).'
+            return 'The ticked samples are read on this tab once the gates are confirmed (Load events, then ' \
+                   'Confirm gates).'
         if not self.sample_threshold_selection():
+            if state.sample_threshold_keys is None:
+                return 'No sample has "spleen" in its name or folder: tick the samples to set the thresholds on.'
             return 'Tick at least one sample.'
         if space is None:
             return 'Waiting to read the ticked samples.'
