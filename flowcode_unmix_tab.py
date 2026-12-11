@@ -6,7 +6,8 @@ a port of the FlowCodeUnmix 0.6.0 AF-matched staged pipeline.
 
 Pages
     1. Inputs              backbone samples (pooled), matched unstained,
-                           AF library, optional combinations CSV
+                           AF library, combinations CSV and, with several
+                           libraries, each library's CSV and samples
     2. Tags & Combos       FlowCode tag channels and the combinations table
     3. Gates & Thresholds  FlowCode scatter gates on the backbone, the
                            debarcoding space and per-tag positivity thresholds
@@ -47,7 +48,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QFrame, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QListWidget,
     QListWidgetItem, QMenu, QMessageBox, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QSpinBox,
-    QTableWidget, QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget,
+    QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 from flowkit import GatingStrategy, gates as fk_gates
 
@@ -63,6 +64,7 @@ from honeychrome.controller_components.sample_loader import (
 )
 from honeychrome.view_components.copyable_table_widget import CopyableTableWidget
 from honeychrome.view_components.event_bus import EventBus
+from honeychrome.view_components.figure_dock import FigureDock
 from honeychrome.view_components.help_toggle_widget import WheelBlocker
 from honeychrome.view_components.icon_loader import icon
 
@@ -148,9 +150,21 @@ _HELP = {
         'distribution is closest to the pooled backbone (Bhattacharyya coefficient of the scatter histograms, '
         '1 = identical); click a row to choose a different one. Its AF profiles, extracted on the '
         'Autofluorescence page of the AutoSpectral tab, are used for per-cell AF unmixing during debarcoding.</p>'
-        '<p><b>Combinations CSV</b> (optional): the FlowCodeUnmix file with an <tt>Id</tt> column and '
+        '<p><b>Combinations CSV</b>: the FlowCodeUnmix file with an <tt>Id</tt> column and '
         'three tag columns, with or without a header row. Without it, every 3-tag combination of the ticked '
         'tags is used.</p>'
+        '<p><b>Several libraries</b>: for samples transduced with different guide '
+        'libraries on the same tags. Each library has its own combinations CSV, and each sample is assigned '
+        'to one library, or to <i>Other</i> for samples that belong to none (e.g. FMOs). Debarcoding uses '
+        'every triplet of every library, so combinations are named by their triplet '
+        '(<tt>FC AU1_C_FLAG</tt>); the guide names come from each library\'s CSV. <b>Assign by pattern</b> '
+        'matches each library\'s sample-name pattern (a regular expression, case-insensitive) against the '
+        'sample names; the default pattern finds the library\'s number, letter or name after '
+        '<tt>Librar</tt>, directly or after a space or underscore (<tt>Library1</tt>, <tt>Library 1</tt>, '
+        '<tt>Library_1</tt>, but not <tt>Library10</tt>). It runs once on its own when Several libraries is '
+        'first ticked, for samples without a library. <b>Label</b> is the name shown in the results. With '
+        '<b>Merge guides with the same name</b>, a guide name used by several libraries (e.g. a '
+        'non-targeting control) is one guide in the Analysis.</p>'
         '<p><b>No FRET backbone</b>: for samples acquired before FRET backbone controls were run. The ticked '
         'samples then only set the gates, thresholds and rescue references (section 3); section 4 debarcodes '
         'them without fitting the FRET error, and sections 5 and 6 leave FRET, residual tag spillover and '
@@ -162,19 +176,7 @@ _HELP = {
         '<b>Nearest tag</b> is the other tag with the most similar reference spectrum; it is the '
         'default y-axis of the threshold plot.</p>'
         '<p>Untick <b>Include</b> to drop a combination: its events are then reported as unresolved. '
-        'Names become exported channels <tt>FC &lt;name&gt;</tt>.</p>'
-        '<p><b>Several libraries</b> (Advanced options): for samples transduced with different guide '
-        'libraries on the same tags. Each library has its own combinations CSV, and each sample is assigned '
-        'to one library, or to <i>Other</i> for samples that belong to none (e.g. FMOs). Debarcoding uses '
-        'every triplet of every library, so combinations are named by their triplet '
-        '(<tt>FC AU1_C_FLAG</tt>); the guide names come from each library\'s CSV. <b>Assign by pattern</b> '
-        'matches each library\'s sample-name pattern (a regular expression, case-insensitive) against the '
-        'sample names; the default pattern finds the library\'s number, letter or name after '
-        '<tt>Librar</tt>, directly or after a space or underscore (<tt>Library1</tt>, <tt>Library 1</tt>, '
-        '<tt>Library_1</tt>, but not <tt>Library10</tt>). It runs once on its own when Several libraries is '
-        'first ticked, for samples without a library. <b>Label</b> is the name shown in the results. With '
-        '<b>Merge guides with the same name</b>, a guide name used by several libraries (e.g. a '
-        'non-targeting control) is one guide in the Analysis.</p>'),
+        'Names become exported channels <tt>FC &lt;name&gt;</tt>.</p>'),
     3: ('<p><b>FlowCode Singlets</b> keeps events whose FSC area/height ratio is below the 85th '
         'percentile. <b>FlowCode Cells</b> surrounds the scatter of the events most clearly positive '
         'for three tags (70% robust Mahalanobis contour), enlarged 1.5 times about its centre so it '
@@ -1452,6 +1454,10 @@ class PrerequisitesPanel(QGroupBox):
             button.setToolTip(tip)
 
 
+_LIBRARY_HEADERS = ['Name', 'Label', 'Sample-name pattern (regex)', 'Combinations file', 'Guides']
+_NO_LIBRARY = '—'
+
+
 class InputsPage(_Page):
     def __init__(self, plugin, parent=None):
         super().__init__(plugin, 1, parent)
@@ -1525,7 +1531,7 @@ class InputsPage(_Page):
         lay.addWidget(self.af_msg)
         self.body.addWidget(grp)
 
-        grp = QGroupBox('Combinations CSV (optional)')
+        grp = QGroupBox('Combinations CSV')
         lay = QVBoxLayout(grp)
         row = QHBoxLayout()
         self.load_csv_btn = QPushButton('Load combinations.csv…')
@@ -1541,7 +1547,15 @@ class InputsPage(_Page):
         lay.addWidget(self.csv_label)
         self.csv_msg = _message_label()
         lay.addWidget(self.csv_msg)
+        self.multi_check = QCheckBox('Several libraries: each sample is debarcoded with its own combinations file')
+        self.multi_check.setToolTip('For samples transduced with different guide libraries on the same tags.')
+        self.multi_check.toggled.connect(self._on_multi_toggled)
+        lay.addWidget(self.multi_check)
         self.body.addWidget(grp)
+        self._library_signature = None
+        self._library_samples_signature = None
+        self.library_group = self._build_library_group()
+        self.body.addWidget(self.library_group)
         self.body.addStretch()
 
     # -- refresh -------------------------------------------------------------
@@ -1576,8 +1590,7 @@ class InputsPage(_Page):
 
             multi = bool(state.multi_library)
             if multi:
-                self.csv_label.setText('Several libraries: the combinations files are set per library in '
-                                       'section 2 (Tags & Combos).')
+                self.csv_label.setText('Several libraries: the combinations files are set per library below.')
             elif state.csv_combos:
                 self.csv_label.setText(f'{Path(state.combos_csv_path or "").name}: '
                                        f'{len(state.csv_combos)} combination(s).')
@@ -1585,8 +1598,10 @@ class InputsPage(_Page):
                 self.csv_label.setText('No file loaded: every 3-tag combination of the ticked tags is used.')
             self.load_csv_btn.setEnabled(not multi)
             self.clear_csv_btn.setEnabled(bool(state.csv_combos) and not multi)
+            self._fill_libraries()
         finally:
             self._filling = False
+        _set_message(self.library_msg, self.plugin.library_problems())
 
     def _fill_unstained_table(self):
         c = self.plugin.controller
@@ -1740,202 +1755,6 @@ class InputsPage(_Page):
         _set_message(self.csv_msg, [])
         self.plugin.state_changed()
 
-
-def _csv_structure_problems(combos) -> list:
-    """Duplicate Ids or tag triplets in a combinations CSV."""
-    problems, names, triplets = [], {}, {}
-    for name, tags in combos:
-        if len({str(t).upper() for t in tags}) != 3:
-            problems.append(f'"{name}" does not have three different tags.')
-        if name in names:
-            problems.append(f'Id "{name}" is used twice.')
-        names[name] = True
-        key = fcc.combo_key(tags)
-        if key in triplets:
-            problems.append(f'"{triplets[key]}" and "{name}" have the same tags.')
-        triplets.setdefault(key, name)
-    return problems
-
-
-# ---------------------------------------------------------------------------
-# Page 2: tags and combos
-# ---------------------------------------------------------------------------
-
-_COMBO_HEADERS = ['Include', 'Name', 'Tag 1', 'Tag 2', 'Tag 3', 'Backbone events']
-_LIBRARY_HEADERS = ['Name', 'Label', 'Sample-name pattern (regex)', 'Combinations file', 'Guides']
-_NO_LIBRARY = '—'
-
-
-class TagsPage(_Page):
-    def __init__(self, plugin, parent=None):
-        super().__init__(plugin, 2, parent)
-        self._filling = False
-        self._grid_channels = []
-        self._checkboxes = {}
-        self._combo_signature = None
-
-        grp = QGroupBox('Tag channels')
-        lay = QVBoxLayout(grp)
-        row = QHBoxLayout()
-        auto_btn = QPushButton('Detect tags')
-        auto_btn.setToolTip('Tick the channels whose antigen is a FlowCode tag (or that the combinations CSV names).')
-        auto_btn.clicked.connect(self._on_auto_tags)
-        row.addWidget(auto_btn)
-        row.addStretch()
-        lay.addLayout(row)
-        grid_widget = QWidget()
-        self.grid = QGridLayout(grid_widget)
-        self.grid.setSpacing(4)
-        lay.addWidget(grid_widget)
-        self.tag_table_holder = QVBoxLayout()
-        lay.addLayout(self.tag_table_holder)
-        self.tag_table = None
-        self.tag_msg = _message_label()
-        self.tag_warn = _message_label(_WARN_STYLE)
-        lay.addWidget(self.tag_msg)
-        lay.addWidget(self.tag_warn)
-        self.body.addWidget(grp)
-
-        self._library_signature = None
-        self._library_samples_signature = None
-        self.advanced_btn = QToolButton()
-        self.advanced_btn.setText('Advanced options')
-        self.advanced_btn.setCheckable(True)
-        self.advanced_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.advanced_btn.setChecked(str(plugin.qsettings.value('section2_advanced', 'false')).lower() == 'true')
-        self.advanced_btn.toggled.connect(self._on_advanced_toggled)
-        self.body.addWidget(self.advanced_btn)
-        self.multi_check = QCheckBox('Several libraries: each sample is debarcoded with its own combinations file')
-        self.multi_check.setToolTip('For samples transduced with different guide libraries on the same tags.')
-        self.multi_check.toggled.connect(self._on_multi_toggled)
-        self.body.addWidget(self.multi_check)
-        self.library_group = self._build_library_group()
-        self.body.addWidget(self.library_group)
-
-        grp = QGroupBox('Combinations')
-        lay = QVBoxLayout(grp)
-        row = QHBoxLayout()
-        all_btn = QPushButton('Include all')
-        all_btn.clicked.connect(lambda: self._set_all_included(True))
-        none_btn = QPushButton('Include none')
-        none_btn.clicked.connect(lambda: self._set_all_included(False))
-        save_btn = QPushButton('Save combinations CSV…')
-        save_btn.clicked.connect(self._on_save_csv)
-        self.combo_count = QLabel('')
-        self.combo_count.setStyleSheet(_HINT_STYLE)
-        for w in (all_btn, none_btn, save_btn):
-            row.addWidget(w)
-        row.addWidget(self.combo_count, stretch=1)
-        lay.addLayout(row)
-        self.combo_table = QTableWidget(0, len(_COMBO_HEADERS))
-        self.combo_table.setHorizontalHeaderLabels(_COMBO_HEADERS)
-        self.combo_table.verticalHeader().setVisible(False)
-        self.combo_table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        self.combo_table.horizontalHeader().setStretchLastSection(False)
-        self.combo_table.setMinimumHeight(260)
-        self.combo_table.itemChanged.connect(self._on_combo_item_changed)
-        lay.addWidget(self.combo_table)
-        self.combo_msg = _message_label()
-        lay.addWidget(self.combo_msg)
-        self.body.addWidget(grp)
-        self.body.addStretch()
-
-    # -- refresh -------------------------------------------------------------
-
-    def refresh(self):
-        self.plugin.sync_derived_state()
-        c = self.plugin.controller
-        state = self.plugin.state
-        channels = _tag_channel_options(c)
-        antigens = _antigens(c)
-        self._filling = True
-        try:
-            if channels != self._grid_channels:
-                self._rebuild_grid(channels, antigens)
-            ticked = set(state.tag_channels())
-            for ch, cb in self._checkboxes.items():
-                cb.setText(_channel_label(ch, antigens))
-                cb.setChecked(ch in ticked)
-            self._rebuild_tag_table()
-            self._fill_libraries()
-            self._fill_combo_table()
-        finally:
-            self._filling = False
-        errors, warnings = self.plugin.tag_problems()
-        _set_message(self.tag_msg, errors)
-        _set_message(self.tag_warn, warnings)
-        _set_message(self.combo_msg, self.plugin.combo_problems())
-        _set_message(self.library_msg, self.plugin.library_problems())
-
-    def _rebuild_grid(self, channels, antigens):
-        while self.grid.count():
-            item = self.grid.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        self._checkboxes = {}
-        for i, ch in enumerate(channels):
-            cb = QCheckBox(_channel_label(ch, antigens))
-            cb.toggled.connect(lambda checked, channel=ch: self._on_tag_toggled(channel, checked))
-            self._checkboxes[ch] = cb
-            row, col = divmod(i, 4)
-            self.grid.addWidget(cb, row, col)
-        self._grid_channels = list(channels)
-
-    def _rebuild_tag_table(self):
-        rows = self.plugin.tag_table_rows()
-        old = self.tag_table
-        self.tag_table = CopyableTableWidget(rows, ['Tag', 'Fluorophore', 'Nearest tag'])
-        self.tag_table.setMaximumHeight(min(60 + 28 * len(rows), 320))
-        if old is not None:
-            self.tag_table_holder.replaceWidget(old, self.tag_table)
-            old.setParent(None)
-            old.deleteLater()
-        else:
-            self.tag_table_holder.addWidget(self.tag_table)
-        self.tag_table.setVisible(bool(rows))
-
-    def _fill_combo_table(self):
-        state = self.plugin.state
-        counts = self.plugin.combo_backbone_counts()
-        libraries = state.library_names() if state.multi_library else []
-        signature = (tuple((row['include'], row['name'], tuple(row['tags']),
-                            tuple(sorted((row.get('names') or {}).items()))) for row in state.combos),
-                     tuple(sorted(counts.items())), tuple(libraries),
-                     tuple(fcs.library_label(lib) for lib in state.libraries) if libraries else ())
-        if signature != self._combo_signature:
-            self.combo_table.setColumnCount(len(_COMBO_HEADERS) + len(libraries))
-            self.combo_table.setHorizontalHeaderLabels(
-                _COMBO_HEADERS + [fcs.library_label(lib) for lib in state.libraries if libraries])
-            self.combo_table.setRowCount(len(state.combos))
-            for r, row in enumerate(state.combos):
-                inc = QTableWidgetItem()
-                inc.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
-                inc.setCheckState(Qt.Checked if row['include'] else Qt.Unchecked)
-                self.combo_table.setItem(r, 0, inc)
-                name = QTableWidgetItem(row['name'])
-                name.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable if libraries
-                              else Qt.ItemIsEditable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-                self.combo_table.setItem(r, 1, name)
-                for j, lib in enumerate(libraries):
-                    guide = QTableWidgetItem((row.get('names') or {}).get(lib, ''))
-                    guide.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-                    self.combo_table.setItem(r, len(_COMBO_HEADERS) + j, guide)
-                for k in range(3):
-                    tag = QTableWidgetItem(str(row['tags'][k]) if k < len(row['tags']) else '')
-                    tag.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-                    self.combo_table.setItem(r, 2 + k, tag)
-                n = counts.get(row['name'])
-                cnt = QTableWidgetItem('' if n is None else f'{n:,}')
-                cnt.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
-                cnt.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                self.combo_table.setItem(r, 5, cnt)
-            self.combo_table.resizeColumnsToContents()
-            self._combo_signature = signature
-        n_inc = len(state.included_combos())
-        source = (' (from the libraries\' combinations CSVs).' if state.multi_library
-                  else ' (from the combinations CSV).' if state.csv_combos else '.')
-        self.combo_count.setText(f'{n_inc} of {len(state.combos)} combination(s) included' + source)
-
     # -- libraries -----------------------------------------------------------
 
     def _build_library_group(self) -> QGroupBox:
@@ -2003,9 +1822,6 @@ class TagsPage(_Page):
         state = self.plugin.state
         multi = bool(state.multi_library)
         self.multi_check.setChecked(multi)
-        show = multi or self.advanced_btn.isChecked()
-        self.advanced_btn.setArrowType(Qt.DownArrow if show else Qt.RightArrow)
-        self.multi_check.setVisible(show)
         self.library_group.setVisible(multi)
         if not multi:
             return
@@ -2104,16 +1920,6 @@ class TagsPage(_Page):
             return 0
         return None
 
-    def _on_advanced_toggled(self, checked: bool):
-        self.plugin.qsettings.setValue('section2_advanced', 'true' if checked else 'false')
-        if self._filling:
-            return
-        self._filling = True
-        try:
-            self._fill_libraries()
-        finally:
-            self._filling = False
-
     def _on_multi_toggled(self, checked: bool):
         if self._filling:
             return
@@ -2205,6 +2011,182 @@ class TagsPage(_Page):
         else:
             state.sample_libraries.pop(key, None)
         self.plugin.state_changed_later()
+
+
+def _csv_structure_problems(combos) -> list:
+    """Duplicate Ids or tag triplets in a combinations CSV."""
+    problems, names, triplets = [], {}, {}
+    for name, tags in combos:
+        if len({str(t).upper() for t in tags}) != 3:
+            problems.append(f'"{name}" does not have three different tags.')
+        if name in names:
+            problems.append(f'Id "{name}" is used twice.')
+        names[name] = True
+        key = fcc.combo_key(tags)
+        if key in triplets:
+            problems.append(f'"{triplets[key]}" and "{name}" have the same tags.')
+        triplets.setdefault(key, name)
+    return problems
+
+
+# ---------------------------------------------------------------------------
+# Page 2: tags and combos
+# ---------------------------------------------------------------------------
+
+_COMBO_HEADERS = ['Include', 'Name', 'Tag 1', 'Tag 2', 'Tag 3', 'Backbone events']
+
+
+class TagsPage(_Page):
+    def __init__(self, plugin, parent=None):
+        super().__init__(plugin, 2, parent)
+        self._filling = False
+        self._grid_channels = []
+        self._checkboxes = {}
+        self._combo_signature = None
+
+        grp = QGroupBox('Tag channels')
+        lay = QVBoxLayout(grp)
+        row = QHBoxLayout()
+        auto_btn = QPushButton('Detect tags')
+        auto_btn.setToolTip('Tick the channels whose antigen is a FlowCode tag (or that the combinations CSV names).')
+        auto_btn.clicked.connect(self._on_auto_tags)
+        row.addWidget(auto_btn)
+        row.addStretch()
+        lay.addLayout(row)
+        grid_widget = QWidget()
+        self.grid = QGridLayout(grid_widget)
+        self.grid.setSpacing(4)
+        lay.addWidget(grid_widget)
+        self.tag_table_holder = QVBoxLayout()
+        lay.addLayout(self.tag_table_holder)
+        self.tag_table = None
+        self.tag_msg = _message_label()
+        self.tag_warn = _message_label(_WARN_STYLE)
+        lay.addWidget(self.tag_msg)
+        lay.addWidget(self.tag_warn)
+        self.body.addWidget(grp)
+
+        grp = QGroupBox('Combinations')
+        lay = QVBoxLayout(grp)
+        row = QHBoxLayout()
+        all_btn = QPushButton('Include all')
+        all_btn.clicked.connect(lambda: self._set_all_included(True))
+        none_btn = QPushButton('Include none')
+        none_btn.clicked.connect(lambda: self._set_all_included(False))
+        save_btn = QPushButton('Save combinations CSV…')
+        save_btn.clicked.connect(self._on_save_csv)
+        self.combo_count = QLabel('')
+        self.combo_count.setStyleSheet(_HINT_STYLE)
+        for w in (all_btn, none_btn, save_btn):
+            row.addWidget(w)
+        row.addWidget(self.combo_count, stretch=1)
+        lay.addLayout(row)
+        self.combo_table = QTableWidget(0, len(_COMBO_HEADERS))
+        self.combo_table.setHorizontalHeaderLabels(_COMBO_HEADERS)
+        self.combo_table.verticalHeader().setVisible(False)
+        self.combo_table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.combo_table.horizontalHeader().setStretchLastSection(False)
+        self.combo_table.setMinimumHeight(260)
+        self.combo_table.itemChanged.connect(self._on_combo_item_changed)
+        lay.addWidget(self.combo_table)
+        self.combo_msg = _message_label()
+        lay.addWidget(self.combo_msg)
+        self.body.addWidget(grp)
+        self.body.addStretch()
+
+    # -- refresh -------------------------------------------------------------
+
+    def refresh(self):
+        self.plugin.sync_derived_state()
+        c = self.plugin.controller
+        state = self.plugin.state
+        channels = _tag_channel_options(c)
+        antigens = _antigens(c)
+        self._filling = True
+        try:
+            if channels != self._grid_channels:
+                self._rebuild_grid(channels, antigens)
+            ticked = set(state.tag_channels())
+            for ch, cb in self._checkboxes.items():
+                cb.setText(_channel_label(ch, antigens))
+                cb.setChecked(ch in ticked)
+            self._rebuild_tag_table()
+            self._fill_combo_table()
+        finally:
+            self._filling = False
+        errors, warnings = self.plugin.tag_problems()
+        _set_message(self.tag_msg, errors)
+        _set_message(self.tag_warn, warnings)
+        _set_message(self.combo_msg, self.plugin.combo_problems())
+
+    def _rebuild_grid(self, channels, antigens):
+        while self.grid.count():
+            item = self.grid.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self._checkboxes = {}
+        for i, ch in enumerate(channels):
+            cb = QCheckBox(_channel_label(ch, antigens))
+            cb.toggled.connect(lambda checked, channel=ch: self._on_tag_toggled(channel, checked))
+            self._checkboxes[ch] = cb
+            row, col = divmod(i, 4)
+            self.grid.addWidget(cb, row, col)
+        self._grid_channels = list(channels)
+
+    def _rebuild_tag_table(self):
+        rows = self.plugin.tag_table_rows()
+        old = self.tag_table
+        self.tag_table = CopyableTableWidget(rows, ['Tag', 'Fluorophore', 'Nearest tag'])
+        self.tag_table.setMaximumHeight(min(60 + 28 * len(rows), 320))
+        if old is not None:
+            self.tag_table_holder.replaceWidget(old, self.tag_table)
+            old.setParent(None)
+            old.deleteLater()
+        else:
+            self.tag_table_holder.addWidget(self.tag_table)
+        self.tag_table.setVisible(bool(rows))
+
+    def _fill_combo_table(self):
+        state = self.plugin.state
+        counts = self.plugin.combo_backbone_counts()
+        libraries = state.library_names() if state.multi_library else []
+        signature = (tuple((row['include'], row['name'], tuple(row['tags']),
+                            tuple(sorted((row.get('names') or {}).items()))) for row in state.combos),
+                     tuple(sorted(counts.items())), tuple(libraries),
+                     tuple(fcs.library_label(lib) for lib in state.libraries) if libraries else ())
+        if signature != self._combo_signature:
+            self.combo_table.setColumnCount(len(_COMBO_HEADERS) + len(libraries))
+            self.combo_table.setHorizontalHeaderLabels(
+                _COMBO_HEADERS + [fcs.library_label(lib) for lib in state.libraries if libraries])
+            self.combo_table.setRowCount(len(state.combos))
+            for r, row in enumerate(state.combos):
+                inc = QTableWidgetItem()
+                inc.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+                inc.setCheckState(Qt.Checked if row['include'] else Qt.Unchecked)
+                self.combo_table.setItem(r, 0, inc)
+                name = QTableWidgetItem(row['name'])
+                name.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable if libraries
+                              else Qt.ItemIsEditable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                self.combo_table.setItem(r, 1, name)
+                for j, lib in enumerate(libraries):
+                    guide = QTableWidgetItem((row.get('names') or {}).get(lib, ''))
+                    guide.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                    self.combo_table.setItem(r, len(_COMBO_HEADERS) + j, guide)
+                for k in range(3):
+                    tag = QTableWidgetItem(str(row['tags'][k]) if k < len(row['tags']) else '')
+                    tag.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                    self.combo_table.setItem(r, 2 + k, tag)
+                n = counts.get(row['name'])
+                cnt = QTableWidgetItem('' if n is None else f'{n:,}')
+                cnt.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                cnt.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.combo_table.setItem(r, 5, cnt)
+            self.combo_table.resizeColumnsToContents()
+            self._combo_signature = signature
+        n_inc = len(state.included_combos())
+        source = (' (from the libraries\' combinations CSVs).' if state.multi_library
+                  else ' (from the combinations CSV).' if state.csv_combos else '.')
+        self.combo_count.setText(f'{n_inc} of {len(state.combos)} combination(s) included' + source)
 
     # -- handlers --------------------------------------------------------------
 
@@ -3383,7 +3365,9 @@ class CharacterisePage(_Page):
         row.addWidget(self.highlight_size)
         row.addStretch()
         lay.addLayout(row)
-        row = QHBoxLayout()
+        self.biplots = QWidget()
+        row = QHBoxLayout(self.biplots)
+        row.setContentsMargins(0, 0, 0, 0)
         self.biplot_before = _TagBiplot('Uncorrected', plugin.controller)
         self.biplot_after = _TagBiplot('Corrected', plugin.controller)
         for source, target in ((self.biplot_before, self.biplot_after), (self.biplot_after, self.biplot_before)):
@@ -3392,7 +3376,7 @@ class CharacterisePage(_Page):
             source.scalingChanged.connect(lambda axis, tr, t=target: t.set_scaling(axis, tr))
             row.addWidget(source, alignment=Qt.AlignTop)
         row.addStretch()
-        lay.addLayout(row)
+        lay.addWidget(self.biplots)
 
         lay = self.add_section('Fit diagnostics')
         hint = QLabel('Kappa: condition number of the on-tag fit. In/Out of span: error inside and outside the '
@@ -3408,6 +3392,15 @@ class CharacterisePage(_Page):
 
         self._build_advanced(self.add_section('Advanced settings'))
         self.restore_open_section(self.SECTION_FREQUENCY)
+
+        # The figures can move to the plugin's figure window; one Undock
+        # button, in the corner of the section tabs, moves them all.
+        buttons = [plugin.figure_dock.add(area, label) for area, label in (
+            (self.frequency, 'Combo frequencies'), (self.heatmap, 'FRET and spillover error'),
+            (self.expression, 'Panel expression'), (self.biplots, 'Assess correction'))]
+        self.section_tabs.setCornerWidget(buttons[0], Qt.Corner.TopRightCorner)
+        for button in buttons[1:]:
+            button.deleteLater()
 
     def _build_advanced(self, lay):
         row, self.restore_btn = _restore_defaults_row(
@@ -4208,6 +4201,8 @@ class PluginWidget(QWidget):
         content = QVBoxLayout(self.content)
         content.setContentsMargins(0, 0, 0, 0)
 
+        # One separate figure window for the plugin, shared by sections 4 and 6.
+        self.figure_dock = FigureDock(self, 'flowcode', 'FlowCode figures', bus=bus)
         self.pages = {
             1: InputsPage(self),
             2: TagsPage(self),
@@ -4352,7 +4347,7 @@ class PluginWidget(QWidget):
         signal = getattr(self.bus, 'sampleBrowserVisibilityRequested', None)
         if signal is not None:
             signal.emit(self._active and self.tabs.currentWidget() is self.pages[6]
-                        and self.pages[6].gating_view.is_shown())
+                        and self.pages[6].gating_view.is_open())
 
     def _on_sample_selected(self, _sample_path: str):
         """A sample was picked in the sample browser: redraw the Gating tab
@@ -6260,7 +6255,7 @@ class PluginWidget(QWidget):
 
     def confirm_export_libraries(self, sample_keys) -> bool:
         """With several libraries, stop an export of samples without a
-        library: the user can go to section 2 to assign them, assign them
+        library: the user can go to section 1 to assign them, assign them
         to Other and export, or cancel. True when the export can go on."""
         gaps = self.export_library_gaps(sample_keys)
         if not gaps:
@@ -6271,10 +6266,10 @@ class PluginWidget(QWidget):
         box.setIcon(QMessageBox.Warning)
         box.setWindowTitle('Samples without a library')
         box.setText(f'{len(gaps)} sample(s) have no library: {shown}.')
-        box.setInformativeText('Assign them in section 2 (Tags & Combos) before exporting. Samples that are not '
+        box.setInformativeText('Assign them in section 1 (Inputs) before exporting. Samples that are not '
                                'part of a library (e.g. FMOs) can be assigned as Other: they are exported with '
                                'triplet names only and left out of the Analysis by default.')
-        go = box.addButton('Go to section 2', QMessageBox.ActionRole)
+        go = box.addButton('Go to section 1', QMessageBox.ActionRole)
         other = box.addButton('Assign as Other and export', QMessageBox.AcceptRole)
         box.addButton(QMessageBox.Cancel)
         box.setDefaultButton(go)
@@ -6286,7 +6281,7 @@ class PluginWidget(QWidget):
             self.state_changed()
             return True
         if clicked is go:
-            self.tabs.setCurrentIndex(list(self.pages).index(2))
+            self.tabs.setCurrentIndex(list(self.pages).index(1))
         return False
 
     def export_library_combos(self, sample_keys) -> dict | None:

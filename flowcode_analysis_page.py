@@ -35,7 +35,7 @@ With several populations each row of the counts is one population of one
 sample (``flowcode_analysis.unit_id``); groups, pairing and covariates stay
 per sample and are carried to each of its populations.
 
-With several libraries (section 2) the counts kept per triplet are named by
+With several libraries (section 1) the counts kept per triplet are named by
 each sample's library from the current setup, NaN where a guide is not in
 the sample's library (``flowcode_analysis.library_features``). Samples
 assigned to Other, and samples that need no library (backbones), are
@@ -580,6 +580,14 @@ class AnalysisPage(QWidget):
         self.section_tabs.addTab(self.shift_view, 'Phenotype shift')
         self.synopsis_view = fsyv.SynopsisSection(self)
         self.section_tabs.addTab(self.synopsis_view, fsyv.TITLE)
+        # The Gating plots and the result views (with their View drop-downs)
+        # can move to the plugin's figure window.
+        self.figure_dock = plugin.figure_dock
+        self.gating_view.choice_row.addWidget(self.figure_dock.add(self.gating_view.plots, 'Gating'))
+        for label, views in (('Results', self.figure_tabs), ('Phenotype shift', self.shift_view.views),
+                             (fsyv.TITLE, self.synopsis_view.views)):
+            views.selector.layout().addWidget(self.figure_dock.add(views, label, header=views.selector))
+        self.figure_dock.dockedChanged.connect(self._on_figures_docked)
         self._build_export(self._add_section('Export'))
         titles = [self.section_tabs.tabText(i) for i in range(self.section_tabs.count())]
         opened = str(plugin.qsettings.value(f'open_section_{SECTION}_title', 'Data') or 'Data')
@@ -587,6 +595,12 @@ class AnalysisPage(QWidget):
         self.section_tabs.currentChanged.connect(
             lambda i: plugin.qsettings.setValue(f'open_section_{SECTION}_title', self.section_tabs.tabText(i)))
         self.section_tabs.currentChanged.connect(self._on_section_changed)
+
+    def _on_figures_docked(self, docked: bool):
+        """Draw the selected sample in the Gating plots when they move to
+        the figure window."""
+        if not docked and self.plugin._active and self.plugin._available():
+            self.gating_view.on_shown()
 
     def _on_section_changed(self, _index):
         """The Gating tab follows the main window's sample browser: show the
@@ -1007,7 +1021,7 @@ class AnalysisPage(QWidget):
         return lib
 
     def _library_samples(self) -> set:
-        """Samples that need a library (section 2), kept until the next refresh."""
+        """Samples that need a library (section 1), kept until the next refresh."""
         if self._needing is None:
             self._needing = set(self.plugin.library_samples())
         return self._needing
@@ -1057,7 +1071,7 @@ class AnalysisPage(QWidget):
         if other:
             parts.append('Samples assigned to Other have no guides and were left out: ' + ', '.join(other) + '.')
         if none:
-            parts.append('Samples without a library were left out (assign them in section 2, Tags & Combos): '
+            parts.append('Samples without a library were left out (assign them in section 1, Inputs): '
                          + ', '.join(none) + '.')
         if linked:
             parts.append('Linked files whose library (FLOWCODELIBRARY) is not a library of this experiment were '
@@ -2145,7 +2159,7 @@ class AnalysisPage(QWidget):
         icons = {g: _swatch_icon(c) for g, c in self.group_colours().items()}
         table = self.samples_table
         multi = self.multi_library()
-        fixed = ['Sample', 'Group'] + (['Library (section 2)'] if multi else [])
+        fixed = ['Sample', 'Group'] + (['Library (section 1)'] if multi else [])
         self._cov_start = len(fixed)
         lib_labels = self.library_labels()
         self._filling = True
@@ -2172,7 +2186,7 @@ class AnalysisPage(QWidget):
                 if multi:
                     lib = self.library_of(key)
                     item = _item(lib_labels.get(lib, lib) if lib else '—', data=key)
-                    item.setToolTip('Assigned in section 2 (Tags & Combos).')
+                    item.setToolTip('Assigned in section 1 (Inputs).')
                     table.setItem(r, 2, item)
                 for j, cov in enumerate(covs, start=self._cov_start):
                     table.setItem(r, j, _item((s['covariates'].get(cov) or {}).get(key, ''),
@@ -2409,7 +2423,7 @@ class AnalysisPage(QWidget):
             QMessageBox.warning(self, 'Import table', f'Could not read the table: {exc}')
             return
         if self.multi_library():
-            # The libraries are assigned in section 2; an exported table's column is not a covariate.
+            # The libraries are assigned in section 1; an exported table's column is not a covariate.
             table['covariates'].pop('library', None)
         s = self.settings
         for g in dict.fromkeys(table['groups'].values()):
@@ -2976,7 +2990,7 @@ class AnalysisPage(QWidget):
                 extra = {'pairing': [('Sample (its populations)', fa.PAIR_BY_SAMPLE)],
                          'split_by': [('Sample group', fa.SPLIT_BY_GROUP)]}
             if self.multi_library():
-                extra['split_by'].append(('Library (section 2)', fa.SPLIT_BY_LIBRARY))
+                extra['split_by'].append(('Library (section 1)', fa.SPLIT_BY_LIBRARY))
             for combo, key, none_text in ((self.cb_pairing, 'pairing', 'Not paired'),
                                           (self.cb_split, 'split_by', 'Not split')):
                 combo.clear()
@@ -3589,7 +3603,7 @@ class AnalysisPage(QWidget):
         problem = None
         unassigned = sum(lib != OTHER_LIBRARY for lib in self._left_out.values())
         if unassigned:
-            problem = (f'{unassigned} counted sample(s) have no library: assign them in section 2 (Tags & Combos), '
+            problem = (f'{unassigned} counted sample(s) have no library: assign them in section 1 (Inputs), '
                        'or untick them (Data).')
         elif self.filtered is None or self.filtered.counts.empty:
             problem = 'Count events first (Data).'
@@ -4993,7 +5007,7 @@ class AnalysisPage(QWidget):
                              + (f"; {self.library_of(key) or 'no library'}" if self.multi_library() else ''))
         if self.multi_library():
             state = self.plugin.state
-            lines += ['', 'Libraries (section 2; each sample\'s combinations named by its library):']
+            lines += ['', 'Libraries (section 1; each sample\'s combinations named by its library):']
             for lib in state.libraries:
                 name = str(lib.get('name', ''))
                 n = sum(1 for key in files if self.library_of(key) == name)

@@ -6,7 +6,9 @@ saved results and the figures of the per-guide phenotype shift
 (flowcode_phenotype_shift.py, figures in flowcode_shift_plots.py), and the
 per-guide immune states made in the same run (flowcode_fsea_view.py). It
 uses the page's samples (Data), populations (each ticked gate of Data) and
-sample groups (Groups). Not named ``*_tab.py``, so the plugin loader does
+sample groups (Groups). The tab scrolls as a whole, and the views are at
+least one window tall, so scrolling past the settings gives the figures and
+tables the whole height. Not named ``*_tab.py``, so the plugin loader does
 not load it as a tab of its own.
 """
 
@@ -18,10 +20,10 @@ import logging
 
 import numpy as np
 import pandas as pd
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QListWidget,
-    QListWidgetItem, QPushButton, QSpinBox, QTableWidgetItem, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
+    QListWidget, QListWidgetItem, QPushButton, QScrollArea, QSpinBox, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from honeychrome.view_components.copyable_table_widget import CopyableTableWidget, SortableTableItem
@@ -54,6 +56,8 @@ _PRIMARY_BUTTON_STYLE = 'QPushButton { font-weight: bold; font-size: 14pt; }'
 STALE_TEXT = ('Out of date: these saved results were made with other samples, gates, unmixing, groups or settings. '
               'Run again to update them.')
 FIGURES = (('shift_plot', 'Shift plot'), ('direction_map', 'Direction map'), ('heatmap', 'Heatmap'))
+# Smallest height (pixels) of the views when the window is shorter than this.
+VIEWS_MIN_HEIGHT = 400
 SUMMARY_KEY, SUMMARY_TITLE = 'summary_heatmap', 'Summary heatmap'
 # Settings that only change the statistics: applied to the stored cluster
 # counts again without clustering.
@@ -190,7 +194,8 @@ class ShiftSection(QWidget):
         self._composition = None
         self._panel_cache = None
         self.fsea = ffv.FseaViews(self)
-        outer = QVBoxLayout(self)
+        content = QWidget()
+        outer = QVBoxLayout(content)
         outer.setSpacing(8)
         outer.addWidget(fcfp.scrolling_help(HELP))
         row = QHBoxLayout()
@@ -281,6 +286,22 @@ class ShiftSection(QWidget):
         outer.addWidget(self.views, stretch=1)
         self.figure_msg = _label('')
         outer.addWidget(self.figure_msg)
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.NoFrame)
+        self._scroll.setWidget(content)
+        self._scroll.viewport().installEventFilter(self)
+        page = QVBoxLayout(self)
+        page.setContentsMargins(0, 0, 0, 0)
+        page.addWidget(self._scroll)
+
+    def eventFilter(self, obj, event):
+        """Keep the views one viewport tall (at least ``VIEWS_MIN_HEIGHT``)
+        while they are on this tab rather than in the figure window."""
+        if (obj is self._scroll.viewport() and event.type() == QEvent.Type.Resize
+                and self._scroll.widget().isAncestorOf(self.views)):
+            self.views.setMinimumHeight(max(VIEWS_MIN_HEIGHT, event.size().height()))
+        return super().eventFilter(obj, event)
 
     # -- settings ---------------------------------------------------------------
 

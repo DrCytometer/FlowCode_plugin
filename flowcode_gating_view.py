@@ -11,7 +11,9 @@ tab's own copy of the experiment's gating, axes and plot list
 (``flowcode_gating.LocalGating``): edits never reach the experiment or the
 Analysis counts. Until something is edited the copy follows Unmixed Data;
 *Reset to Unmixed Data* discards the edits. After each edit the shown
-events are gated again on a worker thread. Data are built in
+events are gated again on a worker thread. The plots (toolbar, grid and
+hierarchy, ``plots``) can move to the plugin's figure window; there they
+keep following the samples picked on this tab. Data are built in
 flowcode_gating.py. Not named ``*_tab.py``, so the plugin loader does not
 load it as a tab of its own.
 """
@@ -104,6 +106,7 @@ class GatingSection(QWidget):
         self.reset_btn.clicked.connect(self.reset_to_unmixed)
         row.addWidget(self.reset_btn)
         lay.addLayout(row)
+        self.choice_row = row
         self.view_combo.currentIndexChanged.connect(lambda _i: self.start())
         self.highlight_combo.currentIndexChanged.connect(lambda _i: self.start())
         self.status = QLabel('')
@@ -123,14 +126,18 @@ class GatingSection(QWidget):
         self.grid.set_toolbar(self.toolbar)
         self.tree.set_toolbar(self.toolbar)
         self.toolbar.setEnabled(False)
-        lay.addWidget(self.toolbar)
+        self.plots = QWidget()
+        plots_layout = QVBoxLayout(self.plots)
+        plots_layout.setContentsMargins(0, 0, 0, 0)
+        plots_layout.addWidget(self.toolbar)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.grid)
         splitter.addWidget(self.tree)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 0)
         splitter.setSizes([1, 0])
-        lay.addWidget(splitter, stretch=1)
+        plots_layout.addWidget(splitter, stretch=1)
+        lay.addWidget(self.plots, stretch=1)
 
         self._edit_timer = QTimer(self)
         self._edit_timer.setSingleShot(True)
@@ -161,8 +168,14 @@ class GatingSection(QWidget):
         path = getattr(self.page._controller(), 'current_sample_path', None)
         return str(path).replace('\\', '/') if path else None
 
-    def is_shown(self) -> bool:
+    def is_open(self) -> bool:
+        """The Gating tab is the open Analysis tab."""
         return self.page.section_tabs.currentWidget() is self
+
+    def is_shown(self) -> bool:
+        """The plots can be seen: the tab is open, or the plots are in the
+        figure window."""
+        return self.is_open() or not self.isAncestorOf(self.plots)
 
     def refresh(self):
         """The selected sample's name and the combinations to highlight."""
