@@ -36,6 +36,7 @@ import json
 import logging
 import os
 import sys
+import threading
 from copy import deepcopy
 from datetime import datetime
 from dataclasses import dataclass, fields
@@ -81,6 +82,7 @@ import flowcode_export as fce  # noqa: E402
 import flowcode_method as fcm  # noqa: E402
 import flowcode_fix_unmix as fcfu  # noqa: E402
 import flowcode_figure_panel as fcfp  # noqa: E402
+import flowcode_update_check as fcuc  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -742,6 +744,11 @@ def _densify_record(record: dict, transforms: dict) -> dict:
 # ---------------------------------------------------------------------------
 # Background work (no controller access; inputs are snapshotted)
 # ---------------------------------------------------------------------------
+
+class _UpdateNotifier(QObject):
+    """Carries the update check's answer from its background thread to the GUI thread."""
+    answered = Signal(object)
+
 
 class _TaskKeeper(QObject):
     """
@@ -4192,10 +4199,31 @@ class PluginWidget(QWidget):
         self._export_job = None
         self._method_summary = None
         self._method_state = None
+        self._update_checked = False
+        self._update_key = ''
+        self._update_notifier = _UpdateNotifier(self)
+        self._update_notifier.answered.connect(self._on_update_answer)
         self._reset_session()
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(6, 6, 6, 6)
+
+        self.update_banner = QFrame()
+        self.update_banner.setFrameShape(QFrame.StyledPanel)
+        banner = QHBoxLayout(self.update_banner)
+        banner.setContentsMargins(8, 4, 8, 4)
+        self.update_label = QLabel()
+        self.update_label.setWordWrap(True)
+        self.update_label.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.update_label.setOpenExternalLinks(True)
+        banner.addWidget(self.update_label, stretch=1)
+        dismiss = QPushButton('Dismiss')
+        dismiss.setToolTip('Hide this notice until there is a newer update.')
+        dismiss.clicked.connect(self._dismiss_update)
+        banner.addWidget(dismiss)
+        self.update_banner.setVisible(False)
+        outer.addWidget(self.update_banner)
+
         self.label_disabled = QLabel(LOADING_MESSAGE)
         self.label_disabled.setWordWrap(True)
         self.label_disabled.setStyleSheet(_HINT_STYLE)
@@ -4309,7 +4337,57 @@ class PluginWidget(QWidget):
                 self._active = False
             return
         self._active = True
+        self._start_update_check()
         self._show_if_ready()
+
+    # -- update notice ---------------------------------------------------------
+
+    def _start_update_check(self):
+        """Once per session, compare the installers' Honeychrome and FlowCode
+        clones with GitHub. GitHub is asked at most once a day, on a background
+        thread; the day's answer is kept so later sessions need no network."""
+        if self._update_checked:
+            return
+        self._update_checked = True
+        installed = fcuc.installed_commits()
+        if not installed:
+            return
+        today = datetime.now().date().isoformat()
+        if self.qsettings.value('update_check_date', '', type=str) == today:
+            try:
+                latest = json.loads(self.qsettings.value('update_latest', '{}', type=str))
+            except ValueError:
+                latest = {}
+            self._show_update(installed, latest)
+            return
+        threading.Thread(target=self._fetch_latest, args=(installed,), daemon=True).start()
+
+    def _fetch_latest(self, installed):
+        latest = fcuc.latest_commits(list(installed))
+        try:
+            self._update_notifier.answered.emit((installed, latest))
+        except RuntimeError:
+            pass  # the tab was closed before GitHub answered
+
+    def _on_update_answer(self, answer):
+        installed, latest = answer
+        if latest:
+            self.qsettings.setValue('update_check_date', datetime.now().date().isoformat())
+            self.qsettings.setValue('update_latest', json.dumps(latest))
+        self._show_update(installed, latest)
+
+    def _show_update(self, installed, latest):
+        stale = fcuc.outdated(installed, latest)
+        self._update_key = json.dumps(sorted((label, new) for label, (_have, new) in stale.items()))
+        if not stale or self._update_key == self.qsettings.value('update_dismissed', '', type=str):
+            self.update_banner.setVisible(False)
+            return
+        self.update_label.setText(fcuc.notice_html(stale))
+        self.update_banner.setVisible(True)
+
+    def _dismiss_update(self):
+        self.qsettings.setValue('update_dismissed', self._update_key)
+        self.update_banner.setVisible(False)
 
     def _show_if_ready(self):
         """Show the pages when the experiment has an unmixing matrix (and this

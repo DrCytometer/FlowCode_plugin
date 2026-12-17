@@ -65,6 +65,7 @@ The plugin reuses Honeychrome's AutoSpectral machinery: AF profiles from AutoSpe
 | `flowcode_go_signed_sets.csv.gz`, `flowcode_mgi_gene_names.csv.gz` | The signed mouse GO Biological Process sets and the MGI gene symbols and synonyms (GO release 2026-07-26, MGI GAF 2026-05-21; CC BY 4.0, Gene Ontology Consortium and MGI) |
 | `flowcode_gene_groups.py` | Gene-group tests, the guide allocation and the spider figure, no Qt |
 | `flowcode_gene_groups_homing.csv`, `flowcode_gene_groups_tx_otb01.csv`, `flowcode_gene_groups_metab.csv` | The built-in gene-group tables of the lab's libraries (Homing, Treg transcription factors OTB01, Metabolism) |
+| `flowcode_update_check.py` | The update notice: compares the installers' Honeychrome (`autospectral`) and FlowCode_plugin clones in ~/Honeychrome with GitHub, at most once a day, no Qt |
 | `flowcode_rescue_assess.py` | Optional standalone script that assesses the too-few rescue. Not loaded by the plugin |
 | `install_honeychrome.sh`, `install_honeychrome.ps1`, `INSTALL_GUIDE.md` | Installers of Honeychrome with the plugin (macOS, Windows) and their step-by-step guide. Not plugin files |
 
