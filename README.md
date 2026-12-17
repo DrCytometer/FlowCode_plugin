@@ -1,6 +1,6 @@
 # FlowCode plugin for Honeychrome
 
-Version 0.9.2
+Version 0.11.2
 
 FlowCode debarcoding with FRET and spillover correction for spectral flow cytometry, and the analysis of FlowCode knockout screens. The plugin is a Honeychrome tab (`FlowCode`) and a Python port of the FlowCodeUnmix 0.6.0 AF-matched staged pipeline, extended with a through-origin error model, a too-few-tag rescue, a tandem-breakdown check and a per-sample calibration of each combination's correction, followed by differential statistics on the combinations, a marker test, signed pathway and gene-group tests, a per-guide phenotype-shift test with immune states, and a synopsis of every readout per guide. A cohort acquired over several days, each day with its own controls, is processed day by day and analysed together (see [Cohorts acquired over several days](#cohorts-acquired-over-several-days)).
 
@@ -35,7 +35,7 @@ The plugin does six jobs, one per section:
 | 5. Unmix & Export | Unmix the selected samples with the correction and write FCS files with a `FlowCode` channel and one `FC <name>` channel per combination |
 | 6. Analysis | Differential barcode distributions between sample groups or populations, marker effects of each combination, pathway and gene-group tests, each guide's phenotype shift and immune states and a synopsis per guide, counted live from the raw files or from the exported files, including those of other experiments of the same study |
 
-The plugin reuses Honeychrome's AutoSpectral machinery: AF profiles from AutoSpectral › Autofluorescence, and the experiment's unmixing method set on the AutoSpectral tab (per-cell AF, the noise model (M2pg) or spectral variants, with Fix My Unmix's spectral corrections when they are in use) for the final unmix.
+The plugin reuses Honeychrome's AutoSpectral machinery: AF profiles from AutoSpectral › Autofluorescence, and the experiment's unmixing method set on the AutoSpectral tab (per-cell AF or the noise model (M2pg), with Fix My Unmix's spectral corrections when they are in use; never spectral variants) for the final unmix.
 
 ### Files
 
@@ -239,7 +239,7 @@ With *No FRET backbone* ticked in section 1:
 - **Long paths on Windows.** Windows refuses a full path longer than 260 characters unless long paths are enabled (the LongPathsEnabled setting), and the write then fails with "No such file or directory". Before exporting on Windows, the plugin checks every file it would write and, when any path is too long, stops and names the samples; choose a shorter output folder, use shorter folder or sample names, or have long paths enabled.
 - **Samples.** All samples except unstained and single-stain controls are listed and ticked (tick **Include single-stain controls and unstained samples** to list those too). The backbone is included. Samples whose AF library has fewer than 2 spectra are greyed out. **Group** lists the folders of the listed samples (as in the sample browser, with the number of samples); **Select group** and **Deselect group** tick or untick that folder's samples and keep the rest of the selection. The AF profiles the thresholds were set with are added to every sample's AF library for the export (the experiment's assignments are not changed), so samples need no matching AutoSpectral assignment.
 - **Output.** Default folder `<experiment>/FlowCode Unmixed`; sub-folders mirror the raw folder.
-- **Final unmix** (the line at the top): the experiment's method from the AutoSpectral tab, with the spectral corrections of each sample's group when they are in use. It is set there, not here; a change makes section 5 stale. A red note appears when Fix My Unmix has corrected a tag fluorophore.
+- **Final unmix** (the line at the top): the experiment's method from the AutoSpectral tab, with the spectral corrections of each sample's group when they are in use. It is set there, not here; a change makes section 5 stale. Spectral variants are never used in FlowCode unmixing, even when *Use spectral variants* is ticked there, and the line says so: the samples are unmixed as if it were not ticked, with or without the noise model, and learning the variants again does not make section 5 stale. A variant term narrows the other tag channels only while FRET is still in the data, and after the FRET correction it widens them slightly. A red note appears when Fix My Unmix has corrected a tag fluorophore.
 - **Advanced settings.** The tag shift minimum, the correction mode (`combo`, `pairwise`, `none`) and the regressor.
 - **Debarcode again after the FRET correction** (Advanced settings, on by default). FRET can quench a tag so strongly that it falls below its threshold before the correction (for example a BV421 tag in the same barcode as a dye that absorbs its light), so the cell shows only two tags and stays unresolved, although the corrected data show all three. With this setting, the events left untransduced or unresolved are debarcoded a second time on the FRET-corrected data (5.5); barcoded events keep their first call. The summary's *Barcoded after correction* column counts the events it barcodes.
 - **Thresholds.** The samples are debarcoded with the sample thresholds of section 3; the export waits until they are set.
@@ -248,7 +248,7 @@ With *No FRET backbone* ticked in section 1:
 
 - **FRET correction overrides** (Advanced settings). Replace a combination's FRET/error correction in every exported sample: *Off* removes it and *Scaled* multiplies it (1 is the backbone's model). Either takes the place of that combination's per-sample calibration, and the tandem breakdown is estimated on the overridden correction. They are meant for a backbone whose model does not fit the samples, such as FRET controls from another experiment: a combination whose correction moves a gating marker that the uncorrected data show no sign of needing, or makes a marker depend on tag brightness within the combination. Overrides are kept by the combination's tags, so renaming it keeps them, and are recorded in `FlowCode_run.json` and the `FLOWCODEOVERRIDES` keyword.
 
-Press **Unmix and export**. With a slow method (spectral variants, or the noise model without its compiled kernel) a probe estimates the run time and asks you to confirm before starting; it is rough, and the real time can differ by a factor of 2 or more. When Honeychrome runs one heavy job at a time, the export is refused, with the running job named, while another one holds the application.
+Press **Unmix and export**. With a slow method (the noise model without its compiled kernel) a probe estimates the run time and asks you to confirm before starting; it is rough, and the real time can differ by a factor of 2 or more. When Honeychrome runs one heavy job at a time, the export is refused, with the running job named, while another one holds the application.
 
 ### Section 6: Analysis
 
@@ -345,7 +345,7 @@ All data are uncompensated. Four spaces are used:
 | Raw | Detector values in experiment column order | Gates, the error model and its correction |
 | Debarcoding space | Per-cell AF unmixing with the sample's own AF library (no variants), or the experiment's method (section 3 *Debarcode with*) | Thresholds, debarcoding, rescues |
 | Fixed basis | Ordinary least squares on `[S; AF.Mean]`, where `S` is the reference spectra of all fluorophores and `AF.Mean` is the max-normalised mean raw spectrum of the gated matched unstained | Error-model regressors |
-| Final | The experiment's method on corrected raw (per-cell AF, the noise model or spectral variants), with the sample's group's corrected spectra | Exported abundances |
+| Final | The experiment's method on corrected raw (per-cell AF or the noise model, never spectral variants), with the sample's group's corrected spectra | Exported abundances |
 
 Per-cell AF unmixing picks, for each event, the AF spectrum from the library that fits best and unmixes with it (Honeychrome's Python implementation). The debarcoding space and the fixed basis always use the base spectra: the thresholds and the error model are measured against them.
 

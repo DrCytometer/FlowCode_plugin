@@ -4,9 +4,9 @@ flowcode_method.py
 The experiment's unmixing method as FlowCode uses it. No Qt.
 
 ``build_plan(controller, ...)`` (main thread) reads the experiment's method
-(``unmix_method.method_state``: per-cell AF, the noise model (M2pg), the
-clamped-data weights or spectral variants (R2), and the Fix My Unmix
-spectral corrections per sample group) and the AF libraries FlowCode needs,
+(``experiment_method_state``: per-cell AF, the noise model (M2pg) or the
+clamped-data weights, and the Fix My Unmix spectral corrections per sample
+group, never spectral variants) and the AF libraries FlowCode needs,
 and returns an ``UnmixPlan`` the workers call:
 
 ``plan.final(raw_fl, af, sample_key)``
@@ -36,6 +36,20 @@ AF abundance (``af_mode``)
     of the AF library's reference unstained sample. Without the
     experiment's noise-aware context (no noise model, or the experiment's
     AF abundance clamped) the plan stays clamped.
+
+Spectral variants
+    Spectral variants are never used here, whatever the AutoSpectral tab
+    has ticked: neither the noise model's variant terms nor the per-cell
+    variants of the AutoSpectral kernel (R2). ``experiment_method_state``
+    reads the experiment's method as it would be with *Use spectral
+    variants* unticked, so the method, its fingerprint and the token the
+    section records compare do not depend on the variants, and learning
+    them again makes nothing here stale. A variant term narrows the other
+    tag channels only while FRET is still in the data; after the FRET
+    correction the same term widens them slightly, and the terms of the
+    other fluorophores change nothing in barcoded cells. ``method_summary``
+    reports ``variants_unused`` when the experiment has them ticked, for
+    the method line.
 
 v1 simplifications
     * The pooled backbone (section 3 space, section 4 figures and Assess) is
@@ -99,6 +113,23 @@ def af_state_for(controller, profile_names):
         combined.update(precompute_joint_cov_extras(combined, spectra))
     return AFState(profile_names=tuple(names), precomputed=combined, spectra=spectra,
                    index_map=af_index_lookup(af_profiles, names))
+
+
+def experiment_method_state(controller):
+    """The experiment's ``unmix_method.method_state`` as FlowCode uses it:
+    read with *Use spectral variants* unticked (module docstring). The
+    experiment's own setting is left as it was. Main thread only."""
+    from honeychrome.controller_components import unmix_method as um
+
+    process = controller.experiment.process
+    if not um.unmixing_settings(process)['variants']:
+        return um.method_state(controller)
+    entry = process[um.UNMIXING_KEY]
+    process[um.UNMIXING_KEY] = {**entry, 'variants': False}
+    try:
+        return um.method_state(controller)
+    finally:
+        process[um.UNMIXING_KEY] = entry
 
 
 @dataclass(frozen=True, eq=False)
@@ -210,7 +241,7 @@ def build_plan(controller, debarcode_method: str = DEBARCODE_R1, profile_lists=(
 
     names = list(fcc_fluor_names(controller))
     spectra = np.asarray(controller._build_fluor_spectra(), dtype=np.float64)
-    state = um.method_state(controller)
+    state = experiment_method_state(controller)
     libraries = {}
     for profile_names in profile_lists:
         key = tuple(str(n) for n in (profile_names or []))
@@ -246,8 +277,9 @@ def method_summary(controller, state=False) -> dict:
     """What the AutoSpectral tab has set, for the prerequisites panel and the
     section 5 method line: ``label``, ``token``, ``noise`` ('in use',
     'fitted', 'not fitted'), ``corrections`` ({group: [corrected
-    fluorophores]} in effect). *state* is the experiment's
-    ``unmix_method.method_state`` when already read. Main thread only."""
+    fluorophores]} in effect), ``variants_unused`` (the experiment has
+    spectral variants ticked, which FlowCode does not use). *state* is
+    ``experiment_method_state`` when already read. Main thread only."""
     from honeychrome.controller_components import gls_unmix as gu
     from honeychrome.controller_components import unmix_method as um
 
@@ -255,7 +287,7 @@ def method_summary(controller, state=False) -> dict:
     settings = um.unmixing_settings(process)
     fitted = bool(process.get(gu.PROCESS_KEY))
     if state is False:
-        state = um.method_state(controller)
+        state = experiment_method_state(controller)
     noise = 'in use' if fitted and settings['noise_model'] else ('fitted' if fitted else 'not fitted')
     corrections = {}
     if state is not None:
@@ -266,4 +298,5 @@ def method_summary(controller, state=False) -> dict:
     method = um.R1 if state is None else state.method
     return {'label': um.method_label(method, None if state is None else state.prior_lambda),
             'token': um.method_token(state), 'noise': noise, 'corrections': corrections,
-            'method': method, 'lambda': None if state is None else state.prior_lambda}
+            'method': method, 'lambda': None if state is None else state.prior_lambda,
+            'variants_unused': bool(settings.get('variants'))}

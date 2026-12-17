@@ -23,8 +23,8 @@ Pages
 Numerics live in flowcode_core.py, the experiment state in flowcode_state.py
 and the section 4 figures in flowcode_plots.py, next to this file. Unmixing
 follows the experiment's method set on the AutoSpectral tab
-(flowcode_method.py: per-cell AF, noise model, spectral variants, spectral
-corrections); whole samples are unmixed and written by flowcode_export.py.
+(flowcode_method.py: per-cell AF, noise model, spectral corrections, never
+spectral variants); whole samples are unmixed and written by flowcode_export.py.
 The state is saved with the experiment in ``process['flowcode_unmix']`` and the
 characterised backbone in ``state/flowcode_spectra.npz``; event data are kept
 for the session only and reloaded on demand.
@@ -248,8 +248,12 @@ _HELP = {
         'per-cell AF unmixing with the sample\'s own AF library, debarcoding with the sample thresholds '
         '(section 3) and too-many and too-few-tag rescue, subtraction of the characterised error from the '
         'raw data, then the final unmix with the experiment\'s unmixing method (AutoSpectral tab: per-cell '
-        'AF, the noise model or spectral variants, with the spectral corrections of the sample\'s group '
-        'when they are in use).</p>'
+        'AF or the noise model, with the spectral corrections of the sample\'s group when they are in '
+        'use).</p>'
+        '<p><b>Spectral variants</b> are never used here, even when <i>Use spectral variants</i> is ticked '
+        'on the AutoSpectral tab: the samples are unmixed as if it were not. Three tags are bright on the '
+        'same cell and their interaction is removed by the FRET correction; a variant then has nothing '
+        'left to absorb and makes the other tag channels of barcoded cells slightly wider.</p>'
         '<p><b>Debarcode again after the FRET correction</b> (Advanced settings, on by default): FRET can '
         'quench a tag so strongly that it falls below its threshold before the correction (for example a '
         'BV421 tag in the same barcode as a dye that absorbs its light), so the cell shows only two tags '
@@ -5803,8 +5807,7 @@ class PluginWidget(QWidget):
         export samples."""
         state = self.state
         try:
-            from honeychrome.controller_components import unmix_method as um
-            plan_state = um.method_state(self.controller)
+            plan_state = fcm.experiment_method_state(self.controller)
             summary = fcm.method_summary(self.controller, plan_state)
             keys = self.export_selection() if self.state.characterisation else []
             sets = {key: ('' if plan_state is None else plan_state.set_for(key)) for key in keys}
@@ -5839,6 +5842,8 @@ class PluginWidget(QWidget):
         if groups:
             text += f', with the spectral corrections of {len(groups)} sample group(s)'
         text += ' (set on the AutoSpectral tab).'
+        if summary.get('variants_unused'):
+            text += ' Spectral variants are never used in FlowCode unmixing.'
         if self.debarcode_method() == fcm.DEBARCODE_EXPERIMENT:
             text += ' Debarcoding uses the same method (section 3 setting).'
         hits = self.tag_corrections()

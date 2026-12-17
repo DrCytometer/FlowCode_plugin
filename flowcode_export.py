@@ -15,8 +15,8 @@ them in memory (``live_sample_events``), so a live count and a count of the
 exported file see the same events.
 
 ``FlowCodeExportRun`` times the export first when the experiment's method
-is slow (``unmix_method.needs_time_probe``: spectral variants, or the noise
-model without the compiled kernel), asks for confirmation, then exports.
+is slow (``unmix_method.needs_time_probe``: the noise model without the
+compiled kernel), asks for confirmation, then exports.
 It holds the application's heavy-job gate (``controller.job_gate``, when
 this Honeychrome has one) from the estimate to the end of the export.
 

@@ -34,7 +34,7 @@ from pathlib import Path
 
 import numpy as np
 
-PLUGIN_VERSION = '0.9.2'
+PLUGIN_VERSION = '0.11.2'
 PROCESS_KEY = 'flowcode_unmix'
 
 SINGLETS_GATE = 'FlowCode Singlets'
