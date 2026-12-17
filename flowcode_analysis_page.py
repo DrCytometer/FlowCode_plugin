@@ -286,7 +286,8 @@ HELP = (
     'barcoded events than the minimum are left out. Frequencies are among barcoded cells of the '
     'population, over the remaining combinations.</p>'
     '<p><b>Groups.</b> When no sample has a group, groups and a pairing variable are suggested from the '
-    'sample names (repeated fields separated by spaces or underscores) and applied; <b>Undo</b> removes '
+    'sample names (repeated fields, split at the Sample name separators chosen in Application Configuration: '
+    'spaces and underscores by default) and applied; <b>Undo</b> removes '
     'them. <b>Suggest groupings</b> shows every field found. Each group can have a sample-name pattern '
     '(a regular expression, case-insensitive): <b>Assign by pattern</b> gives every listed sample the first '
     'group whose pattern matches its name. Double-click a group\'s colour to change it; the colours are used '
@@ -2466,7 +2467,8 @@ class AnalysisPage(QWidget):
     # -- suggested groupings ------------------------------------------------------
 
     def _groupings_result(self, keys):
-        return ds.suggest_groupings_from_names(keys, self._display_names())
+        return ds.suggest_groupings_from_names(keys, self._display_names(),
+                                               separators=hc_settings.sample_name_separators_retrieved)
 
     def _on_suggest_groupings(self):
         keys = self.group_samples()
